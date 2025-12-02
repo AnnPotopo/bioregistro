@@ -5,9 +5,7 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   signOut,
-  onAuthStateChanged,
-  signInAnonymously,
-  signInWithCustomToken
+  onAuthStateChanged
 } from 'firebase/auth';
 import {
   getFirestore,
@@ -54,6 +52,55 @@ const MASTER_DATA = {
     planta: ["Cenizo", "Lantana", "Salvia", "Yucca"]
   }
 };
+
+const DEMO_OBSERVATIONS = [
+  {
+    id: "demo-1",
+    type: "arbol",
+    commonName: "Encino",
+    scientificName: "Quercus virginiana",
+    family: "Fagaceae",
+    condition: "Excelente",
+    height: "6",
+    dap: "35",
+    lat: 26.5091,
+    lng: -100.1542,
+    municipio: "Sabinas Hidalgo",
+    colonia: "Centro",
+    soilType: "Franco",
+    notes: "Árbol maduro en buen estado, sombra amplia.",
+    status: "aceptado",
+    photos: [],
+    userId: "demo-user",
+    userName: "Usuario Demo",
+    reviewerComment: "Ejemplo validado",
+    createdAt: new Date().toISOString(),
+    reviewedBy: "demo-reviewer",
+    reviewedAt: new Date().toISOString()
+  },
+  {
+    id: "demo-2",
+    type: "planta",
+    commonName: "Salvia",
+    scientificName: "Salvia sp.",
+    family: "Lamiaceae",
+    condition: "Buena",
+    height: "1.2",
+    dap: "",
+    lat: 26.5035,
+    lng: -100.169,
+    municipio: "Sabinas Hidalgo",
+    colonia: "Las Misiones",
+    soilType: "Arenoso",
+    notes: "Floración abundante, observado en borde de camino.",
+    status: "pendiente",
+    photos: [],
+    userId: "demo-user",
+    userName: "Usuario Demo",
+    reviewerComment: "",
+    createdAt: new Date().toISOString()
+  }
+];
 
 const compressImage = async (file) => {
   return new Promise((resolve) => {
@@ -286,7 +333,7 @@ const WelcomePage = ({ onEnter }) => (
   </div>
 );
 
-const LoginForm = ({ onLogin }) => {
+const LoginForm = ({ onLogin, onDemoLogin }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isRegister, setIsRegister] = useState(false);
@@ -313,9 +360,7 @@ const LoginForm = ({ onLogin }) => {
   };
 
   const demoLogin = async () => {
-    try {
-      await signInAnonymously(auth);
-    } catch (e) { console.error(e) }
+    onDemoLogin?.();
   };
 
   return (
@@ -572,6 +617,7 @@ const BioRegistroApp = () => {
   const [userData, setUserData] = useState(null);
   const [view, setView] = useState('welcome');
   const [userLocation, setUserLocation] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
 
   const [observations, setObservations] = useState([]);
   const [tempPins, setTempPins] = useState([]);
@@ -580,6 +626,8 @@ const BioRegistroApp = () => {
   const [editingPin, setEditingPin] = useState(null);
 
   useEffect(() => {
+    if (demoMode) return;
+
     const unsubscribe = onAuthStateChanged(auth, async (u) => {
       setUser(u);
       if (u) {
@@ -596,10 +644,10 @@ const BioRegistroApp = () => {
       }
     });
     return () => unsubscribe();
-  }, []);
+  }, [demoMode]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || demoMode) return;
 
     const q = collection(db, 'artifacts', appId, 'public', 'data', 'observations');
 
@@ -612,13 +660,37 @@ const BioRegistroApp = () => {
     );
 
     return () => unsubscribe();
-  }, [user]);
+  }, [user, demoMode]);
+
+  const handleDemoLogin = () => {
+    setDemoMode(true);
+    setUser({ uid: 'demo-user', isAnonymous: true });
+    setUserData({ role: 'Admin', name: 'Usuario Demo', email: 'demo@bioregistro.mx' });
+    setObservations(DEMO_OBSERVATIONS);
+    setView('dashboard');
+  };
+
+  const handleLogout = () => {
+    if (demoMode) {
+      setDemoMode(false);
+      setUser(null);
+      setUserData(null);
+      setObservations([]);
+      setTempPins([]);
+      setSelectedObs(null);
+      setEditingPin(null);
+      setView('welcome');
+      return;
+    }
+    signOut(auth);
+  };
 
   const handleCreateObservation = async (data) => {
     if (!user) return;
     try {
       const newObs = {
         ...data,
+        id: data.id || crypto.randomUUID?.() || `obs-${Date.now()}`,
         userId: user.uid,
         userName: userData?.name || 'Anónimo',
         createdAt: new Date().toISOString(),
@@ -626,7 +698,11 @@ const BioRegistroApp = () => {
         reviewerComment: ''
       };
 
-      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'observations'), newObs);
+      if (demoMode) {
+        setObservations(prev => [...prev, newObs]);
+      } else {
+        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'observations'), newObs);
+      }
       setTempPins(prev => prev.filter(p => p.id !== data.tempId));
       setView('registry');
     } catch (e) {
@@ -637,13 +713,21 @@ const BioRegistroApp = () => {
 
   const handleUpdateStatus = async (obsId, newStatus, comment = '') => {
     try {
-      const obsRef = doc(db, 'artifacts', appId, 'public', 'data', 'observations', obsId);
-      await updateDoc(obsRef, {
-        status: newStatus,
-        reviewerComment: comment,
-        reviewedBy: user.uid,
-        reviewedAt: new Date().toISOString()
-      });
+      if (demoMode) {
+        setObservations(prev => prev.map(obs =>
+          obs.id === obsId
+            ? { ...obs, status: newStatus, reviewerComment: comment, reviewedBy: user.uid, reviewedAt: new Date().toISOString() }
+            : obs
+        ));
+      } else {
+        const obsRef = doc(db, 'artifacts', appId, 'public', 'data', 'observations', obsId);
+        await updateDoc(obsRef, {
+          status: newStatus,
+          reviewerComment: comment,
+          reviewedBy: user.uid,
+          reviewedAt: new Date().toISOString()
+        });
+      }
       setSelectedObs(null);
     } catch (e) {
       console.error(e);
@@ -692,7 +776,7 @@ const BioRegistroApp = () => {
                 <div className="font-bold leading-tight">{userData?.name}</div>
                 <div className="text-xs text-emerald-300 opacity-80">{userData?.role}</div>
               </div>
-              <Button variant="ghost" className="!text-emerald-100 hover:bg-emerald-800 !p-2" onClick={() => signOut(auth)}>
+              <Button variant="ghost" className="!text-emerald-100 hover:bg-emerald-800 !p-2" onClick={handleLogout}>
                 <LogOut size={18} />
               </Button>
             </div>
@@ -1009,7 +1093,7 @@ const BioRegistroApp = () => {
     );
   };
 
-  if (view === 'login') return <LoginForm onLogin={() => setView('dashboard')} />;
+  if (view === 'login') return <LoginForm onLogin={() => setView('dashboard')} onDemoLogin={handleDemoLogin} />;
   if (view === 'welcome') return <WelcomePage onEnter={() => user ? setView('dashboard') : setView('login')} />;
 
   return (
