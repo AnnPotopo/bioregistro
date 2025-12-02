@@ -1032,4 +1032,4 @@ const BioRegistroApp = () => {
   );
 };
 
-export default BioRegist
+export default BioRegistroApp;
